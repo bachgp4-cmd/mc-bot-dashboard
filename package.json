@@ -1,14 +1,18 @@
 {
-  "name": "minecraft-bot-dashboard",
-  "version": "1.0.0",
-  "description": "Mineflayer Minecraft Bot Dashboard",
+  "name": "mineflayer-afk-dashboard",
+  "version": "1.2.0",
+  "description": "Minecraft AFK Bot Dashboard with Mineflayer, Socket.io and SOCKS5 support",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "express": "^5.1.0",
-    "mineflayer": "^4.37.1",
-    "socket.io": "^4.8.1"
+    "express": "^4.19.2",
+    "mineflayer": "^4.21.0",
+    "socket.io": "^4.7.5",
+    "socks": "^2.8.3"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }
