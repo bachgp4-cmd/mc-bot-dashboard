@@ -2,6 +2,7 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const mineflayer = require('mineflayer');
+const { SocksClient } = require('socks');
 
 const app = express();
 const server = http.createServer(app);
@@ -11,9 +12,17 @@ const PORT = process.env.PORT || 10000;
 
 let lastSavedConfig = {
   host: 'kingmc.vn',
+  port: 25565,
   username: '_caubemocoi_',
   password: 'phong123@',
-  version: '1.20.1'
+  version: '1.20.1',
+  proxy: {
+    enabled: false,
+    host: '',
+    port: '',
+    userId: '',
+    password: ''
+  }
 };
 
 let bot = null;
@@ -71,9 +80,15 @@ app.get('/', (req, res) => {
         
         .config-box { background: #fafafa; border: 1px solid #ccc; padding: 15px; border-radius: 8px; margin-bottom: 15px; }
         .config-row { display: flex; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
-        .config-group { flex: 1; min-width: 200px; }
+        .config-group { flex: 1; min-width: 180px; }
         .config-group label { display: block; margin-bottom: 5px; font-weight: bold; font-size: 13px; color: #555; }
         .config-group input { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ccc; background: #fff; color: #333; font-size: 14px; outline: none; }
+
+        .proxy-box { margin-top: 12px; padding-top: 12px; border-top: 1px dashed #ccc; }
+        .proxy-header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-weight: bold; font-size: 13px; color: #0277bd; }
+        .proxy-hint { font-size: 12px; color: #666; margin-top: 4px; }
+        .btn-free-proxy { margin-top: 8px; background: #0288d1; padding: 8px 14px; font-size: 13px; }
+        .btn-free-proxy:hover { background: #0277bd; }
 
         .action-bar { display: flex; gap: 10px; margin-bottom: 15px; flex-wrap: wrap; }
         button { padding: 12px 20px; border: none; border-radius: 6px; color: white; cursor: pointer; font-weight: bold; font-size: 14px; transition: background 0.2s; }
@@ -121,6 +136,10 @@ app.get('/', (req, res) => {
         <div class="config-box">
           <div class="config-row">
             <div class="config-group">
+              <label>Server Host:</label>
+              <input type="text" id="inputHost" placeholder="kingmc.vn" />
+            </div>
+            <div class="config-group">
               <label>Tên Ingame (Username):</label>
               <input type="text" id="inputUsername" placeholder="_caubemocoi_" />
             </div>
@@ -129,10 +148,33 @@ app.get('/', (req, res) => {
               <input type="password" id="inputPassword" placeholder="phong123@" />
             </div>
           </div>
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 5px;">
-            <label style="font-size: 13px; cursor: pointer; color: #333;">
-              <input type="checkbox" id="saveCredCheckbox" checked /> Lưu thông tin đăng nhập cho các lần tiếp theo
-            </label>
+
+          <div class="proxy-box">
+            <div class="proxy-header">
+              <label style="cursor: pointer; display: flex; align-items: center; gap: 6px;">
+                <input type="checkbox" id="useProxyCheckbox" /> Dùng SOCKS5 Proxy (vượt Anti-VPN khi chạy trên Cloud/Render)
+              </label>
+            </div>
+            <div class="config-row">
+              <div class="config-group">
+                <label>Proxy Host (IP/Domain):</label>
+                <input type="text" id="inputProxyHost" placeholder="123.45.67.89" />
+              </div>
+              <div class="config-group" style="max-width: 140px;">
+                <label>Proxy Port:</label>
+                <input type="text" id="inputProxyPort" placeholder="1080" />
+              </div>
+              <div class="config-group">
+                <label>Proxy User (tùy chọn):</label>
+                <input type="text" id="inputProxyUser" placeholder="Để trống nếu không có" />
+              </div>
+              <div class="config-group">
+                <label>Proxy Pass (tùy chọn):</label>
+                <input type="password" id="inputProxyPass" placeholder="Để trống nếu không có" />
+              </div>
+            </div>
+            <div class="proxy-hint">💡 Nếu bỏ chọn SOCKS5 Proxy, bot sẽ kết nối thẳng từ máy chủ đang chạy code (phù hợp khi chạy trên máy cá nhân/mạng nhà).</div>
+            <button type="button" class="btn-free-proxy" onclick="fetchFreeProxy()">🎲 Tự lấy SOCKS5 VN miễn phí</button>
           </div>
         </div>
 
@@ -179,21 +221,54 @@ app.get('/', (req, res) => {
         });
 
         socket.on('load_config', (config) => {
+          if (config.host) document.getElementById('inputHost').value = config.host;
           if (config.username) document.getElementById('inputUsername').value = config.username;
           if (config.password) document.getElementById('inputPassword').value = config.password;
+          if (config.proxy) {
+            document.getElementById('useProxyCheckbox').checked = !!config.proxy.enabled;
+            document.getElementById('inputProxyHost').value = config.proxy.host || '';
+            document.getElementById('inputProxyPort').value = config.proxy.port || '';
+            document.getElementById('inputProxyUser').value = config.proxy.userId || '';
+            document.getElementById('inputProxyPass').value = config.proxy.password || '';
+          }
         });
 
+        function fetchFreeProxy() {
+          socket.emit('fetch_free_proxy');
+        }
+
         function connectBot() {
+          const host = document.getElementById('inputHost').value.trim() || 'kingmc.vn';
           const username = document.getElementById('inputUsername').value.trim();
           const password = document.getElementById('inputPassword').value.trim();
-          const saveCred = document.getElementById('saveCredCheckbox').checked;
+          const proxyEnabled = document.getElementById('useProxyCheckbox').checked;
+          const proxyHost = document.getElementById('inputProxyHost').value.trim();
+          const proxyPort = document.getElementById('inputProxyPort').value.trim();
+          const proxyUser = document.getElementById('inputProxyUser').value.trim();
+          const proxyPass = document.getElementById('inputProxyPass').value;
 
           if (!username || !password) {
             alert('Vui lòng nhập đầy đủ Username và Mật khẩu trong game!');
             return;
           }
 
-          socket.emit('connect_bot', { username, password, saveCred });
+          if (proxyEnabled && (!proxyHost || !proxyPort)) {
+            alert('Vui lòng nhập đầy đủ Proxy Host và Proxy Port khi bật SOCKS5 Proxy!');
+            return;
+          }
+
+          socket.emit('connect_bot', {
+            host,
+            username,
+            password,
+            proxy: {
+              enabled: proxyEnabled,
+              host: proxyHost,
+              port: proxyPort,
+              userId: proxyUser,
+              password: proxyPass
+            }
+          });
         }
 
         function disconnectBot() {
@@ -337,15 +412,55 @@ function startBot() {
   expectedAction = null;
   io.emit('window_close');
 
-  logToWeb("🔄 Đang kết nối tới " + lastSavedConfig.host + " với tên " + lastSavedConfig.username + "...");
+  const proxy = lastSavedConfig.proxy;
+  const useSocks = proxy && proxy.enabled && proxy.host && proxy.port;
+
+  logToWeb(
+    "🔄 Đang kết nối tới " +
+    lastSavedConfig.host +
+    " với tên " +
+    lastSavedConfig.username +
+    (useSocks ? ` qua SOCKS5 (${proxy.host}:${proxy.port})...` : " (kết nối trực tiếp)...")
+  );
   updateStatus('Đang kết nối...', false);
 
-  bot = mineflayer.createBot({
+  const botOptions = {
     host: lastSavedConfig.host,
+    port: lastSavedConfig.port || 25565,
     username: lastSavedConfig.username,
     version: lastSavedConfig.version,
     connectTimeout: 15000
-  });
+  };
+
+  if (useSocks) {
+    const proxyConfig = {
+      host: proxy.host,
+      port: Number(proxy.port),
+      type: 5
+    };
+    if (proxy.userId) proxyConfig.userId = proxy.userId;
+    if (proxy.password) proxyConfig.password = proxy.password;
+
+    botOptions.connect = (client) => {
+      SocksClient.createConnection({
+        proxy: proxyConfig,
+        command: 'connect',
+        destination: {
+          host: lastSavedConfig.host,
+          port: lastSavedConfig.port || 25565
+        }
+      }, (err, info) => {
+        if (err) {
+          client.emit('error', err);
+          return;
+        }
+        client.setSocket(info.socket);
+        client.emit('connect');
+      });
+    };
+  }
+
+  bot = mineflayer.createBot(botOptions);
 
   bot.on('login', () => {
     logToWeb("🔑 Đã bắt tay và login gói tin với server.");
@@ -489,19 +604,62 @@ function startBot() {
 
 io.on('connection', (socket) => {
   socket.on('get_config', () => {
-    socket.emit('load_config', {
-      username: lastSavedConfig.username,
-      password: lastSavedConfig.password
-    });
+    socket.emit('load_config', lastSavedConfig);
   });
 
   socket.on('request_current_status', () => {
     socket.emit('status_update', { text: currentStatusText, online: isOnline });
   });
 
+  socket.on('fetch_free_proxy', async () => {
+    logToWeb("🔍 Đang tải danh sách SOCKS5 miễn phí từ ProxyScrape...");
+    try {
+      let res = await fetch('https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=5000&country=VN');
+      let text = (await res.text()).trim();
+
+      if (!text) {
+        logToWeb("⚠️ Hiện không có SOCKS5 VN miễn phí, đang tìm ở Singapore/Hồng Kông...");
+        res = await fetch('https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=5000&country=SG,HK');
+        text = (await res.text()).trim();
+      }
+
+      const list = text.split('\n').map(line => line.trim()).filter(Boolean);
+      if (list.length === 0) {
+        logToWeb("❌ Không tìm thấy proxy miễn phí nào đang hoạt động.");
+        return;
+      }
+
+      const picked = list[Math.floor(Math.random() * list.length)];
+      const [host, port] = picked.split(':');
+
+      lastSavedConfig.proxy = {
+        enabled: true,
+        host,
+        port,
+        userId: '',
+        password: ''
+      };
+
+      io.emit('load_config', lastSavedConfig);
+      logToWeb(`✅ Đã lấy proxy ${host}:${port} (tìm thấy ${list.length} IP). Hãy bấm "Kết Nối Bot" để thử!`);
+    } catch (err) {
+      logToWeb("❌ Lỗi tải danh sách proxy: " + err.message);
+    }
+  });
+
   socket.on('connect_bot', (data) => {
+    lastSavedConfig.host = data.host || 'kingmc.vn';
     lastSavedConfig.username = data.username;
     lastSavedConfig.password = data.password;
+    if (data.proxy) {
+      lastSavedConfig.proxy = {
+        enabled: !!data.proxy.enabled,
+        host: data.proxy.host || '',
+        port: data.proxy.port || '',
+        userId: data.proxy.userId || '',
+        password: data.proxy.password || ''
+      };
+    }
 
     isRunning = true;
     startBot();
