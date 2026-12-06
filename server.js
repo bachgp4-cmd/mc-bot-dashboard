@@ -52,7 +52,7 @@ function savePersistedConfig(cfg) {
   try {
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
   } catch (e) {
-    // Trên một số môi trường cloud chỉ đọc vẫn giữ được trong RAM (lastSavedConfig)
+    // Trên hệ thống file chỉ đọc vẫn giữ được trong RAM (lastSavedConfig)
   }
 }
 
@@ -293,7 +293,6 @@ app.get('/', (req, res) => {
           }
         }
 
-        // Lưu tự động mỗi khi người dùng thay đổi ô nhập liệu
         [
           'inputHost', 'inputUsername', 'inputPassword',
           'useProxyCheckbox', 'inputProxyHost', 'inputProxyPort',
@@ -460,7 +459,7 @@ function sendStatsToWeb() {
   if (!bot || !bot.entity) return;
 
   const pos = bot.entity.position;
-  const coords = \`X: \${pos.x.toFixed(1)}, Y: \${pos.y.toFixed(1)}, Z: \${pos.z.toFixed(1)}\`;
+  const coords = 'X: ' + pos.x.toFixed(1) + ', Y: ' + pos.y.toFixed(1) + ', Z: ' + pos.z.toFixed(1);
   const health = bot.health !== undefined ? bot.health : 20;
   const food = bot.food !== undefined ? bot.food : 20;
 
@@ -506,7 +505,7 @@ function startBot() {
     lastSavedConfig.host +
     " với tên " +
     lastSavedConfig.username +
-    (useSocks ? \` qua SOCKS5 (\${proxy.host}:\${proxy.port})...\` : " (kết nối trực tiếp)...")
+    (useSocks ? ' qua SOCKS5 (' + proxy.host + ':' + proxy.port + ')...' : " (kết nối trực tiếp)...")
   );
   updateStatus('Đang kết nối...', false);
 
@@ -732,7 +731,7 @@ io.on('connection', (socket) => {
       savePersistedConfig(lastSavedConfig);
 
       io.emit('load_config', lastSavedConfig);
-      logToWeb(\`✅ Đã lấy proxy \${host}:\${port} (tìm thấy \${list.length} IP). Hãy bấm "Kết Nối Bot" để thử!\`);
+      logToWeb('✅ Đã lấy proxy ' + host + ':' + port + ' (tìm thấy ' + list.length + ' IP). Hãy bấm "Kết Nối Bot" để thử!');
     } catch (err) {
       logToWeb("❌ Lỗi tải danh sách proxy: " + err.message);
     }
