@@ -67,6 +67,10 @@ let hasLoggedIn = false;
 let isOnline = false;
 let currentStatusText = 'Đang ngắt kết nối';
 
+// Kho proxy miễn phí đã gom từ các nguồn & danh sách đã random/thử (không trùng)
+let proxyPool = [];
+let usedProxies = new Set();
+
 // Cờ kiểm soát hành động click menu tiếp theo
 let expectedAction = null; // 'CLICK_24' hoặc 'RANDOM_0_9'
 let activeSequenceTimeouts = [];
@@ -96,6 +100,88 @@ function parseWindowTitle(title) {
   return 'Menu';
 }
 
+function normalizeHostPort(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/^socks5:\/\//i, '');
+  const parts = cleaned.split(':');
+  if (parts.length !== 2) return null;
+  const host = parts[0].trim();
+  const port = Number(parts[1].trim());
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return `${host}:${port}`;
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs = 7000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTextWithTimeout(url, timeoutMs = 7000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function collectFreeProxiesFromWebs() {
+  const found = new Set();
+  const sources = [
+    {
+      name: 'ProxyScrape (VN, SG, HK)',
+      load: async () => {
+        const txt = await fetchTextWithTimeout('https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=5000&country=VN,SG,HK');
+        return txt.split('\n').map(normalizeHostPort).filter(Boolean);
+      }
+    },
+    {
+      name: 'ProxyScrape (All SOCKS5)',
+      load: async () => {
+        const txt = await fetchTextWithTimeout('https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=5000');
+        return txt.split('\n').map(normalizeHostPort).filter(Boolean);
+      }
+    },
+    {
+      name: 'GeoNode SOCKS5',
+      load: async () => {
+        const data = await fetchJsonWithTimeout('https://proxylist.geonode.com/api/proxy-list?protocols=socks5&limit=100&page=1&sort_by=lastChecked&sort_type=desc');
+        const list = Array.isArray(data && data.data) ? data.data : [];
+        return list.map(item => normalizeHostPort(`${item.ip}:${item.port}`)).filter(Boolean);
+      }
+    },
+    {
+      name: 'GitHub TheSpeedX SOCKS5',
+      load: async () => {
+        const txt = await fetchTextWithTimeout('https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt');
+        return txt.split('\n').map(normalizeHostPort).filter(Boolean);
+      }
+    }
+  ];
+
+  for (const src of sources) {
+    try {
+      const items = await src.load();
+      items.forEach(p => found.add(p));
+      logToWeb(`🌐 Nguồn ${src.name}: lấy được ${items.length} proxy.`);
+    } catch (err) {
+      logToWeb(`⚠️ Nguồn ${src.name} lỗi: ${err.message}`);
+    }
+  }
+
+  return Array.from(found);
+}
+
 app.get('/', (req, res) => {
   res.send(`
     <!DOCTYPE html>
@@ -122,6 +208,8 @@ app.get('/', (req, res) => {
         .proxy-hint { font-size: 12px; color: #666; margin-top: 4px; }
         .btn-free-proxy { margin-top: 8px; background: #0288d1; padding: 8px 14px; font-size: 13px; }
         .btn-free-proxy:hover { background: #0277bd; }
+        .btn-reset-proxy { margin-top: 8px; background: #6d4c41; padding: 8px 14px; font-size: 13px; }
+        .btn-reset-proxy:hover { background: #5d4037; }
 
         .action-bar { display: flex; gap: 10px; margin-bottom: 15px; flex-wrap: wrap; }
         button { padding: 12px 20px; border: none; border-radius: 6px; color: white; cursor: pointer; font-weight: bold; font-size: 14px; transition: background 0.2s; }
@@ -206,8 +294,9 @@ app.get('/', (req, res) => {
                 <input type="password" id="inputProxyPass" placeholder="Để trống nếu không có" />
               </div>
             </div>
-            <div class="proxy-hint">💡 Nếu bỏ chọn SOCKS5 Proxy, bot sẽ kết nối thẳng từ máy chủ đang chạy code (phù hợp khi chạy trên máy cá nhân/mạng nhà).</div>
-            <button type="button" class="btn-free-proxy" onclick="fetchFreeProxy()">🎲 Tự lấy SOCKS5 VN miễn phí</button>
+            <div class="proxy-hint">💡 Random không trùng từ nhiều nguồn SOCKS5 miễn phí; khi dùng hết danh sách sẽ báo đã hết proxy.</div>
+            <button type="button" class="btn-free-proxy" onclick="fetchFreeProxy()">🎲 Random SOCKS5 tiếp theo (không trùng)</button>
+            <button type="button" class="btn-reset-proxy" onclick="resetProxyPool()">♻️ Tải lại danh sách proxy mới</button>
           </div>
         </div>
 
@@ -337,6 +426,10 @@ app.get('/', (req, res) => {
 
         function fetchFreeProxy() {
           socket.emit('fetch_free_proxy');
+        }
+
+        function resetProxyPool() {
+          socket.emit('reset_proxy_pool');
         }
 
         function connectBot() {
@@ -696,45 +789,47 @@ io.on('connection', (socket) => {
     socket.emit('status_update', { text: currentStatusText, online: isOnline });
   });
 
+  socket.on('reset_proxy_pool', async () => {
+    proxyPool = [];
+    usedProxies.clear();
+    logToWeb("♻️ Đã xóa bộ nhớ proxy cũ và đang tải lại từ các web...");
+    proxyPool = await collectFreeProxiesFromWebs();
+    logToWeb(`📦 Tổng cộng đã gom được ${proxyPool.length} SOCKS5 proxy duy nhất.`);
+  });
+
   socket.on('fetch_free_proxy', async () => {
-    logToWeb("🔍 Đang tải danh sách SOCKS5 miễn phí từ ProxyScrape...");
-    try {
-      let res = await fetch('https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=5000&country=VN');
-      let text = (await res.text()).trim();
-
-      if (!text) {
-        logToWeb("⚠️ Hiện không có SOCKS5 VN miễn phí, đang tìm ở Singapore/Hồng Kông...");
-        res = await fetch('https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=5000&country=SG,HK');
-        text = (await res.text()).trim();
-      }
-
-      const list = text.split('\n').map(line => line.trim()).filter(Boolean);
-      if (list.length === 0) {
-        logToWeb("❌ Không tìm thấy proxy miễn phí nào đang hoạt động.");
-        return;
-      }
-
-      const picked = list[Math.floor(Math.random() * list.length)];
-      const [host, port] = picked.split(':');
-
-      lastSavedConfig = {
-        ...lastSavedConfig,
-        proxy: {
-          ...lastSavedConfig.proxy,
-          enabled: true,
-          host,
-          port,
-          userId: lastSavedConfig.proxy.userId || '',
-          password: lastSavedConfig.proxy.password || ''
-        }
-      };
-      savePersistedConfig(lastSavedConfig);
-
-      io.emit('load_config', lastSavedConfig);
-      logToWeb('✅ Đã lấy proxy ' + host + ':' + port + ' (tìm thấy ' + list.length + ' IP). Hãy bấm "Kết Nối Bot" để thử!');
-    } catch (err) {
-      logToWeb("❌ Lỗi tải danh sách proxy: " + err.message);
+    if (proxyPool.length === 0) {
+      logToWeb("🔍 Đang gom danh sách SOCKS5 miễn phí từ các web...");
+      proxyPool = await collectFreeProxiesFromWebs();
+      logToWeb(`📦 Đã gom được ${proxyPool.length} SOCKS5 proxy duy nhất.`);
     }
+
+    const remaining = proxyPool.filter(p => !usedProxies.has(p));
+
+    if (remaining.length === 0) {
+      logToWeb(`🛑 Đã hết proxy! Đã thử/random toàn bộ ${proxyPool.length} proxy lấy được từ các web (không còn proxy nào chưa dùng). Bấm "Tải lại danh sách proxy mới" nếu muốn quét lại.`);
+      return;
+    }
+
+    const picked = remaining[Math.floor(Math.random() * remaining.length)];
+    usedProxies.add(picked);
+    const [host, port] = picked.split(':');
+
+    lastSavedConfig = {
+      ...lastSavedConfig,
+      proxy: {
+        ...lastSavedConfig.proxy,
+        enabled: true,
+        host,
+        port,
+        userId: lastSavedConfig.proxy.userId || '',
+        password: lastSavedConfig.proxy.password || ''
+      }
+    };
+    savePersistedConfig(lastSavedConfig);
+
+    io.emit('load_config', lastSavedConfig);
+    logToWeb(`✅ Đã chọn proxy ${host}:${port} (đã dùng ${usedProxies.size}/${proxyPool.length}, còn ${remaining.length - 1} proxy).`);
   });
 
   socket.on('connect_bot', (data) => {
