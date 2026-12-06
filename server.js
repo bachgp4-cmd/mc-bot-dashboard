@@ -1,5 +1,7 @@
 const express = require('express');
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 const { Server } = require('socket.io');
 const mineflayer = require('mineflayer');
 const { SocksClient } = require('socks');
@@ -9,12 +11,13 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 const PORT = process.env.PORT || 10000;
+const CONFIG_FILE = path.join(__dirname, 'bot-config.json');
 
-let lastSavedConfig = {
+const DEFAULT_CONFIG = {
   host: 'kingmc.vn',
   port: 25565,
-  username: '_caubemocoi_',
-  password: 'phong123@',
+  username: '',
+  password: '',
   version: '1.20.1',
   proxy: {
     enabled: false,
@@ -24,6 +27,36 @@ let lastSavedConfig = {
     password: ''
   }
 };
+
+function loadPersistedConfig() {
+  try {
+    if (fs.existsSync(CONFIG_FILE)) {
+      const raw = fs.readFileSync(CONFIG_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_CONFIG,
+        ...parsed,
+        proxy: {
+          ...DEFAULT_CONFIG.proxy,
+          ...(parsed.proxy || {})
+        }
+      };
+    }
+  } catch (e) {
+    console.warn('Không thể đọc bot-config.json, dùng cấu hình mặc định:', e.message);
+  }
+  return { ...DEFAULT_CONFIG, proxy: { ...DEFAULT_CONFIG.proxy } };
+}
+
+function savePersistedConfig(cfg) {
+  try {
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+  } catch (e) {
+    // Trên một số môi trường cloud chỉ đọc vẫn giữ được trong RAM (lastSavedConfig)
+  }
+}
+
+let lastSavedConfig = loadPersistedConfig();
 
 let bot = null;
 let isRunning = false;
@@ -70,7 +103,7 @@ app.get('/', (req, res) => {
     <head>
       <meta charset="UTF-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Bot AFK Dashboard - _caubemocoi_</title>
+      <title>Minecraft Bot Dashboard</title>
       <script src="/socket.io/socket.io.js"></script>
       <style>
         * { box-sizing: border-box; }
@@ -141,11 +174,11 @@ app.get('/', (req, res) => {
             </div>
             <div class="config-group">
               <label>Tên Ingame (Username):</label>
-              <input type="text" id="inputUsername" placeholder="_caubemocoi_" />
+              <input type="text" id="inputUsername" placeholder="Tên tài khoản Minecraft" />
             </div>
             <div class="config-group">
               <label>Mật khẩu Trong Game (/login):</label>
-              <input type="password" id="inputPassword" placeholder="phong123@" />
+              <input type="password" id="inputPassword" placeholder="Mật khẩu /login" />
             </div>
           </div>
 
@@ -214,16 +247,28 @@ app.get('/', (req, res) => {
 
       <script>
         const socket = io();
+        const STORAGE_KEY = 'mc_bot_dashboard_config_v1';
 
-        window.addEventListener('DOMContentLoaded', () => {
-          socket.emit('get_config');
-          socket.emit('request_current_status');
-        });
+        function collectFormConfig() {
+          return {
+            host: document.getElementById('inputHost').value.trim() || 'kingmc.vn',
+            username: document.getElementById('inputUsername').value.trim(),
+            password: document.getElementById('inputPassword').value,
+            proxy: {
+              enabled: document.getElementById('useProxyCheckbox').checked,
+              host: document.getElementById('inputProxyHost').value.trim(),
+              port: document.getElementById('inputProxyPort').value.trim(),
+              userId: document.getElementById('inputProxyUser').value.trim(),
+              password: document.getElementById('inputProxyPass').value
+            }
+          };
+        }
 
-        socket.on('load_config', (config) => {
-          if (config.host) document.getElementById('inputHost').value = config.host;
-          if (config.username) document.getElementById('inputUsername').value = config.username;
-          if (config.password) document.getElementById('inputPassword').value = config.password;
+        function applyConfigToForm(config) {
+          if (!config) return;
+          if (config.host !== undefined) document.getElementById('inputHost').value = config.host || 'kingmc.vn';
+          if (config.username !== undefined) document.getElementById('inputUsername').value = config.username || '';
+          if (config.password !== undefined) document.getElementById('inputPassword').value = config.password || '';
           if (config.proxy) {
             document.getElementById('useProxyCheckbox').checked = !!config.proxy.enabled;
             document.getElementById('inputProxyHost').value = config.proxy.host || '';
@@ -231,6 +276,64 @@ app.get('/', (req, res) => {
             document.getElementById('inputProxyUser').value = config.proxy.userId || '';
             document.getElementById('inputProxyPass').value = config.proxy.password || '';
           }
+        }
+
+        function saveLocalConfig(config) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+          } catch (e) {}
+        }
+
+        function loadLocalConfig() {
+          try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            return raw ? JSON.parse(raw) : null;
+          } catch (e) {
+            return null;
+          }
+        }
+
+        // Lưu tự động mỗi khi người dùng thay đổi ô nhập liệu
+        [
+          'inputHost', 'inputUsername', 'inputPassword',
+          'useProxyCheckbox', 'inputProxyHost', 'inputProxyPort',
+          'inputProxyUser', 'inputProxyPass'
+        ].forEach((id) => {
+          const el = document.getElementById(id);
+          el.addEventListener('input', () => saveLocalConfig(collectFormConfig()));
+          el.addEventListener('change', () => saveLocalConfig(collectFormConfig()));
+        });
+
+        window.addEventListener('DOMContentLoaded', () => {
+          const localCfg = loadLocalConfig();
+          if (localCfg) {
+            applyConfigToForm(localCfg);
+          }
+          socket.emit('get_config');
+          socket.emit('request_current_status');
+        });
+
+        socket.on('load_config', (config) => {
+          const localCfg = loadLocalConfig();
+          const merged = {
+            ...(config || {}),
+            host: (config && config.host) || (localCfg && localCfg.host) || 'kingmc.vn',
+            username: (config && config.username) || (localCfg && localCfg.username) || '',
+            password: (config && config.password) || (localCfg && localCfg.password) || '',
+            proxy: {
+              ...((config && config.proxy) || {}),
+              ...((localCfg && localCfg.proxy) || {}),
+              ...((config && config.proxy && config.proxy.host) ? {
+                enabled: config.proxy.enabled,
+                host: config.proxy.host,
+                port: config.proxy.port,
+                userId: config.proxy.userId,
+                password: config.proxy.password
+              } : {})
+            }
+          };
+          applyConfigToForm(merged);
+          saveLocalConfig(merged);
         });
 
         function fetchFreeProxy() {
@@ -238,37 +341,20 @@ app.get('/', (req, res) => {
         }
 
         function connectBot() {
-          const host = document.getElementById('inputHost').value.trim() || 'kingmc.vn';
-          const username = document.getElementById('inputUsername').value.trim();
-          const password = document.getElementById('inputPassword').value.trim();
-          const proxyEnabled = document.getElementById('useProxyCheckbox').checked;
-          const proxyHost = document.getElementById('inputProxyHost').value.trim();
-          const proxyPort = document.getElementById('inputProxyPort').value.trim();
-          const proxyUser = document.getElementById('inputProxyUser').value.trim();
-          const proxyPass = document.getElementById('inputProxyPass').value;
+          const cfg = collectFormConfig();
+          saveLocalConfig(cfg);
 
-          if (!username || !password) {
+          if (!cfg.username || !cfg.password) {
             alert('Vui lòng nhập đầy đủ Username và Mật khẩu trong game!');
             return;
           }
 
-          if (proxyEnabled && (!proxyHost || !proxyPort)) {
+          if (cfg.proxy.enabled && (!cfg.proxy.host || !cfg.proxy.port)) {
             alert('Vui lòng nhập đầy đủ Proxy Host và Proxy Port khi bật SOCKS5 Proxy!');
             return;
           }
 
-          socket.emit('connect_bot', {
-            host,
-            username,
-            password,
-            proxy: {
-              enabled: proxyEnabled,
-              host: proxyHost,
-              port: proxyPort,
-              userId: proxyUser,
-              password: proxyPass
-            }
-          });
+          socket.emit('connect_bot', cfg);
         }
 
         function disconnectBot() {
@@ -374,7 +460,7 @@ function sendStatsToWeb() {
   if (!bot || !bot.entity) return;
 
   const pos = bot.entity.position;
-  const coords = `X: ${pos.x.toFixed(1)}, Y: ${pos.y.toFixed(1)}, Z: ${pos.z.toFixed(1)}`;
+  const coords = \`X: \${pos.x.toFixed(1)}, Y: \${pos.y.toFixed(1)}, Z: \${pos.z.toFixed(1)}\`;
   const health = bot.health !== undefined ? bot.health : 20;
   const food = bot.food !== undefined ? bot.food : 20;
 
@@ -420,7 +506,7 @@ function startBot() {
     lastSavedConfig.host +
     " với tên " +
     lastSavedConfig.username +
-    (useSocks ? ` qua SOCKS5 (${proxy.host}:${proxy.port})...` : " (kết nối trực tiếp)...")
+    (useSocks ? \` qua SOCKS5 (\${proxy.host}:\${proxy.port})...\` : " (kết nối trực tiếp)...")
   );
   updateStatus('Đang kết nối...', false);
 
@@ -632,33 +718,43 @@ io.on('connection', (socket) => {
       const picked = list[Math.floor(Math.random() * list.length)];
       const [host, port] = picked.split(':');
 
-      lastSavedConfig.proxy = {
-        enabled: true,
-        host,
-        port,
-        userId: '',
-        password: ''
+      lastSavedConfig = {
+        ...lastSavedConfig,
+        proxy: {
+          ...lastSavedConfig.proxy,
+          enabled: true,
+          host,
+          port,
+          userId: lastSavedConfig.proxy.userId || '',
+          password: lastSavedConfig.proxy.password || ''
+        }
       };
+      savePersistedConfig(lastSavedConfig);
 
       io.emit('load_config', lastSavedConfig);
-      logToWeb(`✅ Đã lấy proxy ${host}:${port} (tìm thấy ${list.length} IP). Hãy bấm "Kết Nối Bot" để thử!`);
+      logToWeb(\`✅ Đã lấy proxy \${host}:\${port} (tìm thấy \${list.length} IP). Hãy bấm "Kết Nối Bot" để thử!\`);
     } catch (err) {
       logToWeb("❌ Lỗi tải danh sách proxy: " + err.message);
     }
   });
 
   socket.on('connect_bot', (data) => {
-    lastSavedConfig.host = data.host || 'kingmc.vn';
-    lastSavedConfig.username = data.username;
-    lastSavedConfig.password = data.password;
-    if (data.proxy) {
-      lastSavedConfig.proxy = {
-        enabled: !!data.proxy.enabled,
-        host: data.proxy.host || '',
-        port: data.proxy.port || '',
-        userId: data.proxy.userId || '',
-        password: data.proxy.password || ''
+    if (data) {
+      lastSavedConfig = {
+        ...lastSavedConfig,
+        host: (data.host && data.host.trim()) || lastSavedConfig.host || 'kingmc.vn',
+        port: data.port || lastSavedConfig.port || 25565,
+        username: data.username !== undefined ? data.username.trim() : lastSavedConfig.username,
+        password: data.password !== undefined ? data.password : lastSavedConfig.password,
+        proxy: data.proxy ? {
+          enabled: !!data.proxy.enabled,
+          host: data.proxy.host !== undefined ? data.proxy.host.trim() : '',
+          port: data.proxy.port !== undefined ? String(data.proxy.port).trim() : '',
+          userId: data.proxy.userId !== undefined ? data.proxy.userId.trim() : '',
+          password: data.proxy.password !== undefined ? data.proxy.password : ''
+        } : lastSavedConfig.proxy
       };
+      savePersistedConfig(lastSavedConfig);
     }
 
     isRunning = true;
