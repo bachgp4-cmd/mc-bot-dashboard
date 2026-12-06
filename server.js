@@ -22,17 +22,36 @@ let reconnectTimeout = null;
 let statsInterval = null;
 let currentWindow = null;
 let hasLoggedIn = false;
-let currentStatusText = 'Đang ngắt kết nối';
 let isOnline = false;
+let currentStatusText = 'Đang ngắt kết nối';
 
 // Cờ kiểm soát hành động click menu tiếp theo
-let expectedAction = null; // 'CLICK_24' (sau /menu) hoặc 'RANDOM_0_9' (sau /afk)
-
+let expectedAction = null; // 'CLICK_24' hoặc 'RANDOM_0_9'
 let activeSequenceTimeouts = [];
 
 function clearAllSequenceTimeouts() {
   activeSequenceTimeouts.forEach(t => clearTimeout(t));
   activeSequenceTimeouts = [];
+}
+
+function parseWindowTitle(title) {
+  if (!title) return 'Menu';
+  if (typeof title === 'string') {
+    try {
+      const parsed = JSON.parse(title);
+      if (parsed.text) return parsed.text;
+      if (Array.isArray(parsed.extra)) {
+        return parsed.extra.map(x => x.text || '').join('') || 'Menu';
+      }
+      return title;
+    } catch {
+      return title;
+    }
+  }
+  if (typeof title === 'object' && typeof title.toString === 'function') {
+    return title.toString() || 'Menu';
+  }
+  return 'Menu';
 }
 
 app.get('/', (req, res) => {
@@ -48,7 +67,7 @@ app.get('/', (req, res) => {
         * { box-sizing: border-box; }
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f5f5f5; color: #333; margin: 0; padding: 20px; }
         .container { max-width: 1050px; margin: 0 auto; background: #ffffff; padding: 25px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); border: 1px solid #ddd; }
-        h2 { margin-top: 0; color: #2e7d32; display: flex; align-items: center; justify-content: space-between; }
+        h2 { margin-top: 0; color: #2e7d32; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
         
         .config-box { background: #fafafa; border: 1px solid #ccc; padding: 15px; border-radius: 8px; margin-bottom: 15px; }
         .config-row { display: flex; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
@@ -56,7 +75,7 @@ app.get('/', (req, res) => {
         .config-group label { display: block; margin-bottom: 5px; font-weight: bold; font-size: 13px; color: #555; }
         .config-group input { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ccc; background: #fff; color: #333; font-size: 14px; outline: none; }
 
-        .action-bar { display: flex; gap: 10px; margin-bottom: 15px; }
+        .action-bar { display: flex; gap: 10px; margin-bottom: 15px; flex-wrap: wrap; }
         button { padding: 12px 20px; border: none; border-radius: 6px; color: white; cursor: pointer; font-weight: bold; font-size: 14px; transition: background 0.2s; }
         .btn-connect { background: #4caf50; }
         .btn-connect:hover { background: #45a049; }
@@ -68,7 +87,6 @@ app.get('/', (req, res) => {
         .stat-card b { color: #2e7d32; display: block; margin-top: 4px; font-size: 15px; font-family: monospace; }
         @media (max-width: 768px) { .stats-bar { grid-template-columns: 1fr 1fr; } }
 
-        /* Khung hiển thị GUI tương tác chuẩn tỷ lệ trong game */
         #guiContainer { background: #fafafa; border: 2px solid #2e7d32; border-radius: 8px; padding: 15px; margin-bottom: 15px; display: none; text-align: center; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }
         #guiTitle { font-weight: bold; color: #333; margin-bottom: 10px; font-size: 15px; }
         .gui-grid { display: grid; grid-template-columns: repeat(9, 1fr); gap: 4px; max-width: 520px; margin: 0 auto; background: #c6c6c6; padding: 8px; border-radius: 6px; border: 2px solid #8b8b8b; }
@@ -130,7 +148,6 @@ app.get('/', (req, res) => {
           <div class="stat-card">Player gần nhất<b id="statNearest">Không có</b></div>
         </div>
 
-        <!-- Khung hiển thị GUI chuẩn trong game -->
         <div id="guiContainer">
           <div id="guiTitle">📋 Menu trong game</div>
           <div id="guiGrid" class="gui-grid"></div>
@@ -235,7 +252,6 @@ app.get('/', (req, res) => {
               slot.style.opacity = '0.3';
             }
 
-            // Cho phép click trực tiếp trên web vào slot
             slot.onclick = () => {
               socket.emit('click_slot', index);
             };
@@ -307,12 +323,17 @@ function startBot() {
   if (!isRunning) return;
 
   clearAllSequenceTimeouts();
+  if (reconnectTimeout) {
+    clearTimeout(reconnectTimeout);
+    reconnectTimeout = null;
+  }
   if (bot) {
-    try { bot.quit(); } catch(e) {}
+    try { bot.removeAllListeners(); bot.quit(); } catch (e) {}
     bot = null;
   }
   if (statsInterval) clearInterval(statsInterval);
   hasLoggedIn = false;
+  isOnline = false;
   expectedAction = null;
   io.emit('window_close');
 
@@ -322,7 +343,17 @@ function startBot() {
   bot = mineflayer.createBot({
     host: lastSavedConfig.host,
     username: lastSavedConfig.username,
-    version: '1.20.1'
+    version: lastSavedConfig.version,
+    connectTimeout: 15000
+  });
+
+  bot.on('login', () => {
+    logToWeb("🔑 Đã bắt tay và login gói tin với server.");
+  });
+
+  bot.on('kicked', (reason, loggedIn) => {
+    const reasonText = typeof reason === 'string' ? reason : JSON.stringify(reason);
+    logToWeb("🚫 Bị kick (loggedIn=" + loggedIn + "): " + reasonText);
   });
 
   bot.on('message', (jsonMsg) => {
@@ -333,6 +364,7 @@ function startBot() {
   });
 
   bot.on('spawn', () => {
+    isOnline = true;
     logToWeb("✅ Bot đã kết nối vào game thành công!");
     updateStatus('Đang hoạt động (Online)', true);
 
@@ -342,7 +374,6 @@ function startBot() {
     if (!hasLoggedIn) {
       hasLoggedIn = true;
 
-      // Gửi /login 2 lần
       const t1 = setTimeout(() => {
         if (!isRunning || !bot || !isOnline) return;
         bot.chat('/login ' + lastSavedConfig.password);
@@ -353,7 +384,6 @@ function startBot() {
           bot.chat('/login ' + lastSavedConfig.password);
           logToWeb("🔐 Đã gửi lệnh đăng nhập (/login) lần 2");
 
-          // Gửi /menu và đặt cờ mong đợi click slot 24
           const t3 = setTimeout(() => {
             if (!isRunning || !bot || !isOnline) return;
             expectedAction = 'CLICK_24';
@@ -373,32 +403,24 @@ function startBot() {
 
   bot.on('windowOpen', (window) => {
     currentWindow = window;
-    let windowTitle = "Menu";
-    try {
-      windowTitle = window.title ? JSON.parse(window.title).text || window.title.toString() : "Menu";
-    } catch (e) {
-      windowTitle = window.title ? window.title.toString() : "Menu";
-    }
+    const windowTitle = parseWindowTitle(window.title);
 
     logToWeb("📋 Đã mở GUI: " + windowTitle + " (" + window.slots.length + " ô)");
 
-    // Gửi dữ liệu GUI lên Web để hiển thị trực quan
     const slotsData = window.slots.map(item => item ? { name: item.name, count: item.count, displayName: item.displayName } : null);
     io.emit('window_open', {
       title: windowTitle,
       slots: slotsData
     });
 
-    // Xử lý tự động theo yêu cầu
     if (expectedAction === 'CLICK_24') {
-      expectedAction = null; // Reset cờ
+      expectedAction = null;
       const t4 = setTimeout(() => {
         if (!isRunning || !bot || !isOnline || currentWindow !== window) return;
         try {
           bot.clickWindow(24, 0, 0);
           logToWeb("👉 Đã tự động chọn slot 24 sau lệnh /menu");
 
-          // Sau khi chọn slot 24, đợi 4s rồi gửi lệnh /afk và đặt cờ chọn ngẫu nhiên 0-9
           const t5 = setTimeout(() => {
             if (!isRunning || !bot || !isOnline) return;
             expectedAction = 'RANDOM_0_9';
@@ -414,11 +436,11 @@ function startBot() {
 
       activeSequenceTimeouts.push(t4);
     } else if (expectedAction === 'RANDOM_0_9') {
-      expectedAction = null; // Reset cờ
+      expectedAction = null;
       const t6 = setTimeout(() => {
         if (!isRunning || !bot || !isOnline || currentWindow !== window) return;
         try {
-          const randomSlot = Math.floor(Math.random() * 10); // Ngẫu nhiên 0 đến 9
+          const randomSlot = Math.floor(Math.random() * 10);
           bot.clickWindow(randomSlot, 0, 0);
           logToWeb("🎲 Đã chọn ngẫu nhiên slot thứ " + randomSlot + " sau lệnh /afk");
         } catch (err) {
@@ -441,24 +463,26 @@ function startBot() {
     clearAllSequenceTimeouts();
     if (statsInterval) clearInterval(statsInterval);
     hasLoggedIn = false;
+    isOnline = false;
     expectedAction = null;
     io.emit('window_close');
     updateStatus('Mất kết nối, chờ reconnect...', false);
 
     if (isRunning) {
-      logToWeb("⏳ Tự động kết nối lại (reconnect) sau đúng 10 giây...");
+      logToWeb("⏳ Tự động kết nối lại (reconnect) sau đúng 20 giây...");
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       reconnectTimeout = setTimeout(() => {
         if (isRunning) {
           startBot();
         }
-      }, 10000);
+      }, 20000);
     }
   });
 
   bot.on('error', (err) => {
     logToWeb("❌ Lỗi Bot: " + err.message);
     clearAllSequenceTimeouts();
+    isOnline = false;
     updateStatus('Lỗi kết nối', false);
   });
 }
@@ -476,10 +500,6 @@ io.on('connection', (socket) => {
   });
 
   socket.on('connect_bot', (data) => {
-    if (data.saveCred) {
-      lastSavedConfig.username = data.username;
-      lastSavedConfig.password = data.password;
-    }
     lastSavedConfig.username = data.username;
     lastSavedConfig.password = data.password;
 
@@ -496,9 +516,10 @@ io.on('connection', (socket) => {
     }
     if (statsInterval) clearInterval(statsInterval);
     if (bot) {
-      try { bot.quit(); } catch (e) {}
+      try { bot.removeAllListeners(); bot.quit(); } catch (e) {}
       bot = null;
     }
+    isOnline = false;
     io.emit('window_close');
     updateStatus('Đã ngắt kết nối thủ công', false);
     logToWeb("🛑 Bạn đã ngắt kết nối bot thủ công.");
